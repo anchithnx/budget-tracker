@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+
+  <!-- Theme / PWA core -->
+  <meta name="theme-color" content="#7c3aed" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Budget" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="application-name" content="Budget Tracker" />
+
+  <!-- Manifest -->
+  <link rel="manifest" href="./manifest.json" />
+
+  <!-- Apple icons — every size Safari checks -->
+  <link rel="apple-touch-icon"                    href="./icons/icon-180.png" />
+  <link rel="apple-touch-icon" sizes="152x152"   href="./icons/icon-152.png" />
+  <link rel="apple-touch-icon" sizes="167x167"   href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180"   href="./icons/icon-192.png" />
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+
+  <title>Budget Tracker</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body, #root { height: 100%; }
+    body {
+      background: #0d0d18; color: #e2e8f0;
+      font-family: 'DM Sans', 'Segoe UI', sans-serif;
+      overscroll-behavior: none; -webkit-font-smoothing: antialiased;
+      /* Respect notch/home-bar on iPhone */
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    body.no-scroll { overflow: hidden; position: fixed; width: 100%; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useCallback } = React;
+
+/* ── constants ─────────────────────────────────────────── */
+const MONTHS       = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const MONTHS_SHORT = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const QUARTERS = [{label:"Q1",months:[0,1,2]},{label:"Q2",months:[3,4,5]},{label:"Q3",months:[6,7,8]},{label:"Q4",months:[9,10,11]}];
+
+const RECURRING = [
+  {id:"lunch",    label:"Lunch",     icon:"🍱",color:"#f59e0b"},
+  {id:"snacks",   label:"Snacks",    icon:"🍿",color:"#10b981"},
+  {id:"transport",label:"Transport", icon:"🚌",color:"#3b82f6"},
+  {id:"coffee",   label:"Coffee",    icon:"☕",color:"#a78bfa"},
+  {id:"groceries",label:"Groceries", icon:"🛒",color:"#ec4899"},
+];
+const MAJOR = [
+  {id:"rent",       label:"Rent/EMI",   icon:"🏠",color:"#ef4444"},
+  {id:"medical",    label:"Medical",    icon:"🏥",color:"#f97316"},
+  {id:"electronics",label:"Electronics",icon:"💻",color:"#8b5cf6"},
+  {id:"travel",     label:"Travel",     icon:"✈️",color:"#06b6d4"},
+  {id:"shopping",   label:"Shopping",   icon:"🛍️",color:"#d946ef"},
+  {id:"other",      label:"Other",      icon:"📦",color:"#6b7280"},
+];
+const ALL_CATS = [...RECURRING,...MAJOR];
+const getCat = id => ALL_CATS.find(c=>c.id===id)||{label:id,icon:"📌",color:"#6b7280"};
+
+/* ── helpers ───────────────────────────────────────────── */
+const fmt       = n  => "₹"+Number(n||0).toLocaleString("en-IN",{maximumFractionDigits:2});
+const gid       = () => Math.random().toString(36).substr(2,9);
+const todayStr  = () => new Date().toISOString().split("T")[0];
+const dateLabel = d  => {
+  const t=todayStr(), y=new Date(Date.now()-86400000).toISOString().split("T")[0];
+  if(d===t)return"Today"; if(d===y)return"Yesterday";
+  return new Date(d).toLocaleDateString("en-IN",{day:"numeric",month:"short"});
+};
+const now=new Date(), CUR_MONTH=now.getMonth();
+const INIT=Array.from({length:12},(_,i)=>({idx:i,budget:"",entries:[]}));
+const LS_KEY="budget_tracker_v2";
+const loadData=()=>{try{const d=localStorage.getItem(LS_KEY);return d?JSON.parse(d):INIT;}catch{return INIT;}};
+const saveData=d=>{try{localStorage.setItem(LS_KEY,JSON.stringify(d));}catch{}};
+
+/* ── detect platform ───────────────────────────────────── */
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isAndroid = /android/i.test(navigator.userAgent);
+const isInStandaloneMode = () =>
+  window.matchMedia("(display-mode: standalone)").matches ||
+  window.navigator.standalone === true;
+
+/* ── Install Guide Modal ───────────────────────────────── */
+function InstallModal({onClose}) {
+  const standalone = isInStandaloneMode();
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.85)",zIndex:500,display:"flex",alignItems:"flex-end",justifyContent:"center",padding:"0 0 env(safe-area-inset-bottom)"}}>
+      <div style={{background:"#13131f",border:"1px solid #2d2d4e",borderRadius:"24px 24px 0 0",padding:"28px 22px calc(28px + env(safe-area-inset-bottom))",width:"100%",maxWidth:520,maxHeight:"90vh",overflowY:"auto"}}>
+
+        {/* Close */}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:22}}>
+          <div style={{fontWeight:800,fontSize:18}}>📲 Install App</div>
+          <button onClick={onClose} style={{background:"transparent",border:"1px solid #1e1e35",color:"#64748b",borderRadius:8,padding:"5px 12px",fontSize:13,cursor:"pointer",fontFamily:"inherit",fontWeight:700}}>✕ Close</button>
+        </div>
+
+        {standalone ? (
+          /* Already installed */
+          <div style={{textAlign:"center",padding:"20px 0"}}>
+            <div style={{fontSize:48,marginBottom:14}}>✅</div>
+            <div style={{fontWeight:800,fontSize:18,color:"#10b981",marginBottom:8}}>Already Installed!</div>
+            <div style={{fontSize:14,color:"#64748b"}}>Budget Tracker is running as an app. You can close this.</div>
+          </div>
+        ) : isIOS ? (
+          /* iOS Instructions */
+          <div>
+            <div style={{background:"#1a1a2e",borderRadius:14,padding:"14px 16px",marginBottom:16,border:"1px solid #f59e0b33"}}>
+              <div style={{fontSize:12,fontWeight:800,color:"#f59e0b",marginBottom:6}}>⚠️ MUST USE SAFARI</div>
+              <div style={{fontSize:13,color:"#94a3b8",lineHeight:1.6}}>iOS only allows PWA installation from <b style={{color:"#fff"}}>Safari</b>. If you're in Chrome or another browser, copy the URL and open it in Safari.</div>
+            </div>
+
+            <div style={{fontSize:13,fontWeight:800,color:"#475569",textTransform:"uppercase",letterSpacing:".8px",marginBottom:12}}>Steps in Safari</div>
+
+            {[
+              {n:1, icon:"🌐", title:"Open in Safari", desc:"Make sure you are viewing this page in the Safari browser app."},
+              {n:2, icon:"⬆️", title:"Tap the Share button", desc:'Tap the Share icon at the bottom of Safari — it looks like a box with an arrow pointing up.'},
+              {n:3, icon:"➕", title:'Tap "Add to Home Screen"', desc:'Scroll down in the Share sheet and tap "Add to Home Screen".'},
+              {n:4, icon:"✅", title:'Tap "Add"', desc:'A name will be pre-filled as "Budget". Tap Add in the top-right corner.'},
+            ].map(s=>(
+              <div key={s.n} style={{display:"flex",gap:14,marginBottom:18,alignItems:"flex-start"}}>
+                <div style={{width:36,height:36,borderRadius:10,background:"linear-gradient(135deg,#7c3aed,#a855f7)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>{s.icon}</div>
+                <div>
+                  <div style={{fontWeight:800,fontSize:14,marginBottom:3}}>Step {s.n} — {s.title}</div>
+                  <div style={{fontSize:13,color:"#64748b",lineHeight:1.6}}>{s.desc}</div>
+                </div>
+              </div>
+            ))}
+
+            <div style={{background:"#10b98115",border:"1px solid #10b98133",borderRadius:12,padding:"12px 14px",marginTop:4}}>
+              <div style={{fontSize:13,color:"#10b981",fontWeight:700}}>✓ After adding, open from your home screen</div>
+              <div style={{fontSize:12,color:"#64748b",marginTop:4}}>The app opens full-screen without the Safari address bar.</div>
+            </div>
+          </div>
+        ) : isAndroid ? (
+          /* Android Instructions */
+          <div>
+            <div style={{fontSize:13,fontWeight:800,color:"#475569",textTransform:"uppercase",letterSpacing:".8px",marginBottom:12}}>Steps in Chrome</div>
+            {[
+              {n:1, icon:"🌐", title:"Open in Chrome", desc:"Make sure you're using the Chrome browser. The install prompt only appears in Chrome on Android."},
+              {n:2, icon:"⋮",  title:"Tap the menu (⋮)", desc:'Tap the three-dot menu button in the top-right corner of Chrome.'},
+              {n:3, icon:"➕", title:'"Add to Home screen"', desc:'Tap "Add to Home screen" from the menu. A dialog will appear.'},
+              {n:4, icon:"✅", title:"Tap Add", desc:"Confirm by tapping Add. The Budget Tracker icon will appear on your home screen."},
+            ].map(s=>(
+              <div key={s.n} style={{display:"flex",gap:14,marginBottom:18,alignItems:"flex-start"}}>
+                <div style={{width:36,height:36,borderRadius:10,background:"linear-gradient(135deg,#7c3aed,#a855f7)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0,fontWeight:800,color:"#fff"}}>{s.icon}</div>
+                <div>
+                  <div style={{fontWeight:800,fontSize:14,marginBottom:3}}>Step {s.n} — {s.title}</div>
+                  <div style={{fontSize:13,color:"#64748b",lineHeight:1.6}}>{s.desc}</div>
+                </div>
+              </div>
+            ))}
+            <div style={{background:"#4285f415",border:"1px solid #4285f433",borderRadius:12,padding:"12px 14px",marginTop:4}}>
+              <div style={{fontSize:13,color:"#4285f4",fontWeight:700}}>💡 Tip — automatic install banner</div>
+              <div style={{fontSize:12,color:"#64748b",marginTop:4}}>Chrome may also show a purple "Install" banner automatically at the bottom of the page. Tapping that is the fastest way.</div>
+            </div>
+          </div>
+        ) : (
+          /* Desktop / Other */
+          <div style={{textAlign:"center",padding:"10px 0"}}>
+            <div style={{fontSize:48,marginBottom:14}}>📱</div>
+            <div style={{fontWeight:700,fontSize:15,color:"#94a3b8",lineHeight:1.7}}>Open this URL on your <b style={{color:"#fff"}}>Android</b> or <b style={{color:"#fff"}}>iPhone</b> to install it as an app.</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Main App ───────────────────────────────────────────── */
+function App() {
+  const [months,        setMonthsRaw]    = useState(loadData);
+  const [view,          setView]         = useState("month");
+  const [activeMonth,   setActiveMonth]  = useState(CUR_MONTH);
+  const [activeQuarter, setActiveQuarter]= useState(Math.floor(CUR_MONTH/3));
+  const [showEntry,     setShowEntry]    = useState(false);
+  const [showBudget,    setShowBudget]   = useState(false);
+  const [showInstall,   setShowInstall]  = useState(false);
+  const [budgetInput,   setBudgetInput]  = useState("");
+  const [form,          setForm]         = useState({date:todayStr(),type:"recurring",category:"lunch",amount:"",payment:"gpay",note:""});
+  const [hFilter,       setHFilter]      = useState("all");
+  const [hSearch,       setHSearch]      = useState("");
+  const [majorFilter,   setMajorFilter]  = useState("all");
+  const [aiText,        setAiText]       = useState("");
+  const [aiLoading,     setAiLoading]    = useState(false);
+  const [notif,         setNotif]        = useState(null);
+  const deferredPrompt  = useRef(null);
+  const [canInstall,    setCanInstall]   = useState(false);
+
+  /* Persist */
+  const setMonths = useCallback(fn => {
+    setMonthsRaw(prev => { const next=typeof fn==="function"?fn(prev):fn; saveData(next); return next; });
+  }, []);
+
+  /* Lock scroll when modal open */
+  useEffect(() => {
+    document.body.classList.toggle("no-scroll", showEntry||showBudget||showInstall);
+  }, [showEntry,showBudget,showInstall]);
+
+  /* Capture Android install prompt */
+  useEffect(() => {
+    const handler = e => { e.preventDefault(); deferredPrompt.current=e; setCanInstall(true); };
+    window.addEventListener("beforeinstallprompt", handler);
+    window.addEventListener("appinstalled", () => { setCanInstall(false); deferredPrompt.current=null; });
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const handleInstallClick = async () => {
+    /* Android Chrome — use native prompt if available */
+    if (deferredPrompt.current) {
+      deferredPrompt.current.prompt();
+      const {outcome} = await deferredPrompt.current.userChoice;
+      if (outcome==="accepted") { deferredPrompt.current=null; setCanInstall(false); }
+      return;
+    }
+    /* iOS or manual — show guide */
+    setShowInstall(true);
+  };
+
+  const notify=(msg,err)=>{ setNotif({msg,err}); setTimeout(()=>setNotif(null),2200); };
+
+  /* ── computed ───────── */
+  const m            = months[activeMonth];
+  const dailyEntries = mo=>mo.entries.filter(e=>e.type==="recurring");
+  const majorEntries = mo=>mo.entries.filter(e=>e.type==="major");
+  const totalSpent   = mo=>mo.entries.reduce((s,e)=>s+parseFloat(e.amount||0),0);
+  const dailySpent   = mo=>dailyEntries(mo).reduce((s,e)=>s+parseFloat(e.amount||0),0);
+  const majorSpent   = mo=>majorEntries(mo).reduce((s,e)=>s+parseFloat(e.amount||0),0);
+  const budget       = parseFloat(m.budget||0);
+  const spent        = totalSpent(m);
+  const rem          = budget-spent;
+  const pct          = budget>0?Math.min(100,(spent/budget)*100):0;
+  const barColor     = pct>90?"#ef4444":pct>70?"#f59e0b":"#7c3aed";
+  const gpaySpent    = mo=>mo.entries.filter(e=>e.payment==="gpay").reduce((s,e)=>s+parseFloat(e.amount||0),0);
+  const cashSpent    = mo=>mo.entries.filter(e=>e.payment==="cash").reduce((s,e)=>s+parseFloat(e.amount||0),0);
+
+  /* ── actions ────────── */
+  const saveEntry=()=>{
+    if(!form.amount||isNaN(form.amount)||parseFloat(form.amount)<=0){notify("Enter a valid amount",true);return;}
+    setMonths(ms=>{const n=[...ms];n[activeMonth]={...n[activeMonth],entries:[...n[activeMonth].entries,{...form,id:gid()}]};return n;});
+    setShowEntry(false); setForm(f=>({...f,amount:"",note:"",date:todayStr()})); notify("Entry added ✓");
+  };
+  const deleteEntry=id=>{
+    setMonths(ms=>{const n=[...ms];n[activeMonth]={...n[activeMonth],entries:n[activeMonth].entries.filter(e=>e.id!==id)};return n;});
+    notify("Removed");
+  };
+  const saveBudget=()=>{
+    if(!budgetInput||isNaN(budgetInput)||parseFloat(budgetInput)<=0){notify("Enter valid amount",true);return;}
+    setMonths(ms=>{const n=[...ms];n[activeMonth]={...n[activeMonth],budget:budgetInput};return n;});
+    setShowBudget(false); notify("Budget saved ✓");
+  };
+
+  const groupedDaily=()=>{
+    let ents=dailyEntries(m);
+    if(hFilter==="gpay"||hFilter==="cash") ents=ents.filter(e=>e.payment===hFilter);
+    if(hSearch) ents=ents.filter(e=>getCat(e.category).label.toLowerCase().includes(hSearch.toLowerCase())||(e.note||"").toLowerCase().includes(hSearch.toLowerCase()));
+    const map={};
+    ents.forEach(e=>{if(!map[e.date])map[e.date]=[];map[e.date].push(e);});
+    return Object.entries(map).sort((a,b)=>b[0].localeCompare(a[0]));
+  };
+
+  const getAi=async()=>{
+    setAiLoading(true); setAiText("");
+    try {
+      const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:800,messages:[{role:"user",content:`You are a friendly personal finance coach for someone in India. Based on this month's budget data, give 3 specific and actionable insights. Use ₹. Be concise and warm. Data: ${JSON.stringify({month:MONTHS[activeMonth],budget:m.budget,totalSpent:spent,dailySpent:dailySpent(m),majorSpent:majorSpent(m),remaining:rem,gpay:gpaySpent(m),cash:cashSpent(m),entries:m.entries.slice(-25)})}`}]})});
+      const d=await res.json(); setAiText(d.content?.[0]?.text||"No insights.");
+    } catch { setAiText("Couldn't connect. Try again."); }
+    setAiLoading(false);
+  };
+
+  /* ── shared styles ─── */
+  const card  = {background:"#13131f",border:"1px solid #1e1e35",borderRadius:16,padding:16};
+  const sHead = {fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",letterSpacing:".8px",marginBottom:10};
+  const ifield= {background:"#0d0d18",border:"1px solid #1e1e35",borderRadius:10,padding:"10px 14px",color:"#e2e8f0",fontFamily:"inherit",fontSize:14,width:"100%",outline:"none"};
+
+  const EntryRow=({e,showDate=false})=>{
+    const cat=getCat(e.category);
+    return (
+      <div className="entry">
+        <div style={{width:36,height:36,borderRadius:10,background:cat.color+"18",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>{cat.icon}</div>
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontSize:13,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+            {cat.label}{e.note?<span style={{color:"#475569",fontWeight:400}}> · {e.note}</span>:""}
+          </div>
+          <div style={{display:"flex",gap:6,marginTop:3,flexWrap:"wrap",alignItems:"center"}}>
+            {showDate&&<span style={{fontSize:11,color:"#475569"}}>{dateLabel(e.date)}</span>}
+            <span className="badge" style={{background:e.payment==="gpay"?"#4285f415":"#22c55e15",color:e.payment==="gpay"?"#4285f4":"#22c55e"}}>
+              {e.payment==="gpay"?"📱 GPay":"💵 Cash"}
+            </span>
+          </div>
+        </div>
+        <div style={{fontWeight:800,color:cat.color,fontSize:15,flexShrink:0}}>{fmt(e.amount)}</div>
+        <button className="del-btn" onClick={()=>deleteEntry(e.id)}>✕</button>
+      </div>
+    );
+  };
+
+  const installed=isInStandaloneMode();
+
+  return (
+    <div style={{fontFamily:"'DM Sans','Segoe UI',sans-serif",background:"#0d0d18",minHeight:"100vh",color:"#e2e8f0",paddingBottom:80}}>
+      <style>{`
+        .btn{border:none;cursor:pointer;font-family:inherit;font-weight:700;border-radius:10px;padding:10px 18px;transition:opacity .15s;font-size:14px;touch-action:manipulation}
+        .btn:active{opacity:.7}
+        .pbar{height:10px;background:#1a1a2e;border-radius:6px;overflow:hidden}
+        .pfill{height:100%;border-radius:6px;transition:width .6s cubic-bezier(.34,1.56,.64,1)}
+        .entry{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid #1a1a2e}
+        .entry:last-child{border-bottom:none}
+        .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.82);z-index:200;display:flex;align-items:flex-end;justify-content:center;padding-bottom:env(safe-area-inset-bottom)}
+        .modal{background:#13131f;border:1px solid #2d2d4e;border-radius:24px 24px 0 0;padding:24px 20px calc(28px + env(safe-area-inset-bottom));width:100%;max-width:520px;max-height:92vh;overflow-y:auto}
+        .fab{position:fixed;bottom:calc(26px + env(safe-area-inset-bottom));right:22px;z-index:100;width:60px;height:60px;border-radius:50%;background:linear-gradient(135deg,#7c3aed,#a855f7);border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:28px;box-shadow:0 4px 28px #7c3aed70;touch-action:manipulation}
+        .fab:active{transform:scale(.9)}
+        .notif{position:fixed;top:calc(16px + env(safe-area-inset-top));right:16px;z-index:999;padding:11px 18px;border-radius:12px;font-weight:700;font-size:13px;animation:nin .22s ease;max-width:230px}
+        @keyframes nin{from{transform:translateX(60px);opacity:0}to{transform:translateX(0);opacity:1}}
+        .chip{padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid #1e1e35;font-family:inherit;background:transparent;color:#475569;touch-action:manipulation}
+        .chip.on{background:linear-gradient(135deg,#7c3aed,#a855f7);color:#fff;border-color:transparent}
+        .chip:active{opacity:.7}
+        .badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700}
+        .cat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+        .cat-item{padding:10px 6px;border-radius:10px;border:2px solid transparent;background:#0d0d18;cursor:pointer;text-align:center;touch-action:manipulation}
+        .cat-item:active{opacity:.7}
+        .tabbtn{padding:7px 12px;border-radius:9px;font-weight:700;font-size:11px;cursor:pointer;border:none;font-family:inherit;touch-action:manipulation;white-space:nowrap}
+        .tabbtn.on{background:linear-gradient(135deg,#7c3aed,#a855f7);color:#fff}
+        .tabbtn.off{background:transparent;color:#475569}
+        .tabbtn.off:active{background:#1a1a2e}
+        .ai-box{background:#1a1a2e;border-left:3px solid #7c3aed;border-radius:0 10px 10px 0;padding:14px;font-size:13px;line-height:1.75;color:#cbd5e1;white-space:pre-wrap;margin-top:10px}
+        .del-btn{background:#ef444412;color:#f87171;border:1px solid #ef444425;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;flex-shrink:0;touch-action:manipulation}
+        .del-btn:active{opacity:.6}
+        .major-pill{padding:5px 12px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid #1e1e35;font-family:inherit;background:#0d0d18;color:#475569;touch-action:manipulation}
+        .major-pill:active{opacity:.7}
+        .nav-bar{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding:0 2px 2px;-webkit-overflow-scrolling:touch}
+        .nav-bar::-webkit-scrollbar{display:none}
+        input[type=date]::-webkit-calendar-picker-indicator{filter:invert(1);opacity:.5}
+        ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-thumb{background:#7c3aed;border-radius:2px}
+      `}</style>
+
+      {/* ── HEADER ── */}
+      <div style={{background:"linear-gradient(160deg,#1a0a3a 0%,#0d0d18 60%)",padding:"18px 16px 14px",borderBottom:"1px solid #1e1e35",position:"sticky",top:0,zIndex:50}}>
+        <div style={{maxWidth:520,margin:"0 auto"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+            <div>
+              <div style={{fontWeight:800,fontSize:19,color:"#fff",letterSpacing:-0.5}}>💸 Budget Tracker</div>
+              <div style={{fontSize:12,color:"#475569",marginTop:1}}>{MONTHS[activeMonth]} · {now.getFullYear()}</div>
+            </div>
+            <div style={{display:"flex",alignItems:"center",gap:10}}>
+              {/* Remaining balance */}
+              <div style={{textAlign:"right"}}>
+                <div style={{fontSize:10,color:"#475569"}}>Remaining</div>
+                <div style={{fontSize:20,fontWeight:800,letterSpacing:-0.5,color:budget===0?"#2d2d4e":rem>=0?"#10b981":"#f87171"}}>
+                  {budget===0?"—":fmt(rem)}
+                </div>
+              </div>
+              {/* Install button — always visible */}
+              {!installed && (
+                <button onClick={handleInstallClick}
+                  style={{background:"linear-gradient(135deg,#7c3aed,#a855f7)",border:"none",borderRadius:10,padding:"8px 12px",color:"#fff",fontFamily:"inherit",fontWeight:800,fontSize:12,cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:1,lineHeight:1,touchAction:"manipulation"}}>
+                  <span style={{fontSize:16}}>📲</span>
+                  <span style={{fontSize:9}}>Install</span>
+                </button>
+              )}
+              {installed && (
+                <div style={{background:"#10b98120",border:"1px solid #10b98133",borderRadius:10,padding:"6px 10px",fontSize:10,fontWeight:800,color:"#10b981",textAlign:"center"}}>✓ Installed</div>
+              )}
+            </div>
+          </div>
+          <div className="nav-bar">
+            {[["month","📅 Month"],["history","📋 Daily"],["major","🎯 Major"],["quarter","📊 Quarter"],["insights","💡 Insights"]].map(([v,l])=>(
+              <button key={v} className={`tabbtn ${view===v?"on":"off"}`} onClick={()=>setView(v)}>{l}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div style={{maxWidth:520,margin:"0 auto",padding:"0 14px"}}>
+
+        {/* ══ MONTH ══════════════════════════════════════════ */}
+        {view==="month"&&(
+          <div>
+            <div style={{marginTop:16,marginBottom:14}}>
+              <div style={{...sHead}}>Select Month</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:5}}>
+                {MONTHS_SHORT.map((mn,i)=>(
+                  <button key={i} className={`chip ${activeMonth===i?"on":""}`} onClick={()=>setActiveMonth(i)}>{mn}</button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{...card,marginBottom:12}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:budget>0?14:0}}>
+                <div>
+                  <div style={{fontSize:11,color:"#475569",fontWeight:700,textTransform:"uppercase",letterSpacing:".5px",marginBottom:4}}>Monthly Budget</div>
+                  <div style={{fontSize:26,fontWeight:800,letterSpacing:-1,color:budget>0?"#fff":"#2d2d4e"}}>{budget>0?fmt(budget):"Not set"}</div>
+                </div>
+                <button className="btn" style={{background:"transparent",color:"#7c3aed",border:"1px solid #7c3aed44",fontSize:12,padding:"7px 14px"}} onClick={()=>{setBudgetInput(m.budget||"");setShowBudget(true);}}>
+                  {budget>0?"✏️ Edit":"Set Budget"}
+                </button>
+              </div>
+              {budget>0&&(<>
+                <div className="pbar" style={{marginBottom:8}}>
+                  <div className="pfill" style={{width:`${pct}%`,background:`linear-gradient(90deg,${barColor}88,${barColor})`}}/>
+                </div>
+                <div style={{display:"flex",justifyContent:"space-between",fontSize:12}}>
+                  <div><span style={{color:"#475569"}}>Spent </span><span style={{fontWeight:800,color:"#f87171"}}>{fmt(spent)}</span></div>
+                  <div style={{fontWeight:800,color:barColor}}>{pct.toFixed(0)}% used</div>
+                  <div><span style={{color:"#475569"}}>Left </span><span style={{fontWeight:800,color:rem>=0?"#10b981":"#f87171"}}>{fmt(rem)}</span></div>
+                </div>
+              </>)}
+            </div>
+
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+              <div style={{...card,padding:12,border:"1px solid #f59e0b22"}}>
+                <div style={{fontSize:10,color:"#f59e0b",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>🔁 Daily Spent</div>
+                <div style={{fontSize:18,fontWeight:800,color:"#f59e0b"}}>{fmt(dailySpent(m))}</div>
+                <div style={{fontSize:11,color:"#475569",marginTop:3}}>{dailyEntries(m).length} entries</div>
+              </div>
+              <div style={{...card,padding:12,border:"1px solid #ef444422"}}>
+                <div style={{fontSize:10,color:"#ef4444",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>🎯 Major Spent</div>
+                <div style={{fontSize:18,fontWeight:800,color:"#ef4444"}}>{fmt(majorSpent(m))}</div>
+                <div style={{fontSize:11,color:"#475569",marginTop:3}}>{majorEntries(m).length} entries</div>
+              </div>
+            </div>
+
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+              <div style={{...card,padding:12}}>
+                <div style={{fontSize:10,color:"#4285f4",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>📱 GPay</div>
+                <div style={{fontSize:17,fontWeight:800,color:"#4285f4"}}>{fmt(gpaySpent(m))}</div>
+              </div>
+              <div style={{...card,padding:12}}>
+                <div style={{fontSize:10,color:"#22c55e",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>💵 Cash</div>
+                <div style={{fontSize:17,fontWeight:800,color:"#22c55e"}}>{fmt(cashSpent(m))}</div>
+              </div>
+            </div>
+
+            {spent>0&&(
+              <div style={{...card,marginBottom:12}}>
+                <div style={{...sHead}}>Category Breakdown</div>
+                {ALL_CATS.map(cat=>{
+                  const tot=m.entries.filter(e=>e.category===cat.id).reduce((s,e)=>s+parseFloat(e.amount||0),0);
+                  if(!tot)return null;
+                  return(<div key={cat.id} style={{marginBottom:10}}>
+                    <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                      <span style={{fontSize:13,fontWeight:600}}>{cat.icon} {cat.label}</span>
+                      <span style={{fontSize:13,fontWeight:800,color:cat.color}}>{fmt(tot)}</span>
+                    </div>
+                    <div className="pbar" style={{height:5}}><div className="pfill" style={{width:`${(tot/spent)*100}%`,background:cat.color}}/></div>
+                  </div>);
+                })}
+              </div>
+            )}
+
+            <div style={{...card,marginBottom:90}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+                <div style={{...sHead,marginBottom:0}}>Today's Entries</div>
+                <button className="btn" style={{background:"transparent",color:"#7c3aed",border:"none",fontSize:12,padding:"4px 0"}} onClick={()=>setView("history")}>View All →</button>
+              </div>
+              {m.entries.filter(e=>e.date===todayStr()).length===0
+                ?<div style={{color:"#2d2d4e",fontSize:13,textAlign:"center",padding:"16px 0"}}>No entries today · tap + to add</div>
+                :m.entries.filter(e=>e.date===todayStr()).slice().reverse().map(e=><EntryRow key={e.id} e={e}/>)
+              }
+            </div>
+          </div>
+        )}
+
+        {/* ══ DAILY LOG ══════════════════════════════════════ */}
+        {view==="history"&&(
+          <div>
+            <div style={{marginTop:16,marginBottom:14}}>
+              <div style={{...sHead}}>Daily Log · {MONTHS[activeMonth]}</div>
+              <input style={{...ifield,marginBottom:10}} placeholder="🔍 Search…" value={hSearch} onChange={e=>setHSearch(e.target.value)}/>
+              <div style={{display:"flex",gap:6}}>
+                {[["all","All"],["gpay","📱 GPay"],["cash","💵 Cash"]].map(([v,l])=>(
+                  <button key={v} className={`tabbtn ${hFilter===v?"on":"off"}`} style={{fontSize:12,padding:"5px 12px"}} onClick={()=>setHFilter(v)}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr"+(budget>0?" 1fr":""),gap:10,marginBottom:14}}>
+              <div style={{...card,padding:12}}><div style={{fontSize:10,color:"#475569",fontWeight:700,textTransform:"uppercase"}}>Entries</div><div style={{fontSize:22,fontWeight:800}}>{dailyEntries(m).length}</div></div>
+              <div style={{...card,padding:12}}><div style={{fontSize:10,color:"#f59e0b",fontWeight:700,textTransform:"uppercase"}}>Daily Spent</div><div style={{fontSize:22,fontWeight:800,color:"#f59e0b"}}>{fmt(dailySpent(m))}</div></div>
+              {budget>0&&<div style={{...card,padding:12}}><div style={{fontSize:10,color:"#475569",fontWeight:700,textTransform:"uppercase"}}>Remaining</div><div style={{fontSize:22,fontWeight:800,color:rem>=0?"#10b981":"#f87171"}}>{fmt(rem)}</div></div>}
+            </div>
+            {groupedDaily().length===0
+              ?<div style={{...card,textAlign:"center",padding:"36px 0",color:"#2d2d4e"}}>No entries found</div>
+              :groupedDaily().map(([date,ents])=>{
+                const dt=ents.reduce((s,e)=>s+parseFloat(e.amount||0),0);
+                return(<div key={date} style={{marginBottom:16}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                    <div style={{fontSize:12,fontWeight:800,color:"#7c3aed",textTransform:"uppercase",letterSpacing:.5}}>{dateLabel(date)}</div>
+                    <div style={{fontSize:13,fontWeight:800,color:"#f59e0b"}}>{fmt(dt)}</div>
+                  </div>
+                  <div style={{...card,padding:"4px 14px"}}>{ents.map(e=><EntryRow key={e.id} e={e}/>)}</div>
+                </div>);
+              })
+            }
+            <div style={{height:90}}/>
+          </div>
+        )}
+
+        {/* ══ MAJOR ══════════════════════════════════════════ */}
+        {view==="major"&&(
+          <div>
+            <div style={{marginTop:16,marginBottom:14}}>
+              <div style={{...sHead}}>Major Expenses · {MONTHS[activeMonth]}</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>
+                {MONTHS_SHORT.map((mn,i)=><button key={i} className={`chip ${activeMonth===i?"on":""}`} onClick={()=>setActiveMonth(i)}>{mn}</button>)}
+              </div>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                <button className="major-pill" style={{background:majorFilter==="all"?"linear-gradient(135deg,#7c3aed,#a855f7)":"#0d0d18",borderColor:majorFilter==="all"?"transparent":"#1e1e35",color:majorFilter==="all"?"#fff":"#475569"}} onClick={()=>setMajorFilter("all")}>All</button>
+                {MAJOR.map(cat=>(
+                  <button key={cat.id} className="major-pill" style={{background:majorFilter===cat.id?cat.color+"22":"#0d0d18",borderColor:majorFilter===cat.id?cat.color:"#1e1e35",color:majorFilter===cat.id?cat.color:"#475569"}} onClick={()=>setMajorFilter(majorFilter===cat.id?"all":cat.id)}>
+                    {cat.icon} {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginBottom:12}}>
+              <div style={{...card,padding:12,border:"1px solid #ef444422"}}><div style={{fontSize:10,color:"#ef4444",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>Total</div><div style={{fontSize:16,fontWeight:800,color:"#ef4444"}}>{fmt(majorSpent(m))}</div></div>
+              <div style={{...card,padding:12}}><div style={{fontSize:10,color:"#4285f4",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>📱 GPay</div><div style={{fontSize:16,fontWeight:800,color:"#4285f4"}}>{fmt(majorEntries(m).filter(e=>e.payment==="gpay").reduce((s,e)=>s+parseFloat(e.amount||0),0))}</div></div>
+              <div style={{...card,padding:12}}><div style={{fontSize:10,color:"#22c55e",fontWeight:700,textTransform:"uppercase",marginBottom:4}}>💵 Cash</div><div style={{fontSize:16,fontWeight:800,color:"#22c55e"}}>{fmt(majorEntries(m).filter(e=>e.payment==="cash").reduce((s,e)=>s+parseFloat(e.amount||0),0))}</div></div>
+            </div>
+            {majorSpent(m)>0&&(
+              <div style={{...card,marginBottom:12}}>
+                <div style={{...sHead}}>By Category</div>
+                {MAJOR.map(cat=>{
+                  const tot=majorEntries(m).filter(e=>e.category===cat.id).reduce((s,e)=>s+parseFloat(e.amount||0),0);
+                  if(!tot)return null;
+                  return(<div key={cat.id} style={{marginBottom:10}}>
+                    <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:13,fontWeight:600}}>{cat.icon} {cat.label}</span><span style={{fontSize:13,fontWeight:800,color:cat.color}}>{fmt(tot)}</span></div>
+                    <div className="pbar" style={{height:5}}><div className="pfill" style={{width:`${(tot/majorSpent(m))*100}%`,background:cat.color}}/></div>
+                  </div>);
+                })}
+              </div>
+            )}
+            {(()=>{
+              const f=majorEntries(m).filter(e=>majorFilter==="all"||e.category===majorFilter).slice().sort((a,b)=>b.date.localeCompare(a.date));
+              return f.length===0
+                ?<div style={{...card,textAlign:"center",padding:"36px 0",color:"#2d2d4e"}}>No major expenses this month</div>
+                :<div style={{...card,padding:"4px 14px",marginBottom:12}}>{f.map(e=><EntryRow key={e.id} e={e} showDate={true}/>)}</div>;
+            })()}
+            <div style={{...card,marginBottom:90}}>
+              <div style={{...sHead}}>All-Time Major · {now.getFullYear()}</div>
+              {MONTHS_SHORT.map((mn,i)=>{
+                const ms=majorSpent(months[i]),cnt=majorEntries(months[i]).length;
+                const max=Math.max(...months.map(mo=>majorSpent(mo)),1);
+                return(<div key={i} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+                  <div style={{width:28,fontSize:12,color:i===CUR_MONTH?"#a855f7":"#475569",fontWeight:i===CUR_MONTH?800:400,flexShrink:0}}>{mn}</div>
+                  <div style={{flex:1}}><div className="pbar" style={{height:6}}>{ms>0&&<div className="pfill" style={{width:`${(ms/max)*100}%`,background:"linear-gradient(90deg,#ef444488,#ef4444)"}}/>}</div></div>
+                  <div style={{fontSize:12,fontWeight:700,color:ms>0?"#ef4444":"#2d2d4e",flexShrink:0,width:70,textAlign:"right"}}>{ms>0?fmt(ms):"—"}</div>
+                  {cnt>0&&<div style={{fontSize:11,color:"#475569",flexShrink:0}}>{cnt}x</div>}
+                </div>);
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ══ QUARTER ════════════════════════════════════════ */}
+        {view==="quarter"&&(
+          <div>
+            <div style={{marginTop:16,marginBottom:14}}>
+              <div style={{...sHead}}>Quarter</div>
+              <div style={{display:"flex",gap:8}}>
+                {QUARTERS.map((q,i)=><button key={i} className={`tabbtn ${activeQuarter===i?"on":"off"}`} onClick={()=>setActiveQuarter(i)}>{q.label}</button>)}
+              </div>
+            </div>
+            {(()=>{
+              const qms=QUARTERS[activeQuarter].months.map(i=>months[i]);
+              const qS=qms.reduce((s,mo)=>s+totalSpent(mo),0),qB=qms.reduce((s,mo)=>s+parseFloat(mo.budget||0),0),qR=qB-qS;
+              return(<>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginBottom:12}}>
+                  {[{l:"Q Budget",v:qB>0?fmt(qB):"—",c:"#a855f7"},{l:"Q Spent",v:fmt(qS),c:"#f87171"},{l:"Q Left",v:qB>0?fmt(qR):"—",c:qR>=0?"#10b981":"#f87171"}].map((s,i)=>(
+                    <div key={i} style={{...card,padding:12}}><div style={{fontSize:10,color:"#475569",fontWeight:700,textTransform:"uppercase"}}>{s.l}</div><div style={{fontSize:16,fontWeight:800,color:s.c}}>{s.v}</div></div>
+                  ))}
+                </div>
+                {QUARTERS[activeQuarter].months.map(mi=>{
+                  const mo=months[mi],s=totalSpent(mo),b=parseFloat(mo.budget||0),p=b>0?Math.min(100,(s/b)*100):0;
+                  const bc=p>90?"#ef4444":p>70?"#f59e0b":"#7c3aed";
+                  return(<div key={mi} style={{...card,marginBottom:12}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
+                      <div><div style={{fontWeight:800,fontSize:16}}>{MONTHS[mi]}</div><div style={{fontSize:11,color:"#475569",marginTop:1}}>{mo.entries.length} entries</div></div>
+                      <div style={{textAlign:"right"}}><div style={{fontSize:18,fontWeight:800,color:"#f87171"}}>{fmt(s)}</div>{b>0&&<div style={{fontSize:11,color:"#475569"}}>of {fmt(b)}</div>}</div>
+                    </div>
+                    {b>0&&(<><div className="pbar" style={{marginBottom:6}}><div className="pfill" style={{width:`${p}%`,background:`linear-gradient(90deg,${bc}88,${bc})`}}/></div><div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#475569"}}><span>Remaining: <b style={{color:b-s>=0?"#10b981":"#f87171"}}>{fmt(b-s)}</b></span><span style={{color:bc}}>{p.toFixed(0)}% used</span></div></>)}
+                    <div style={{display:"flex",gap:6,marginTop:10}}>
+                      {[{l:"🔁",v:dailySpent(mo),c:"#f59e0b",bg:"#f59e0b10"},{l:"🎯",v:majorSpent(mo),c:"#ef4444",bg:"#ef444410"},{l:"📱",v:gpaySpent(mo),c:"#4285f4",bg:"#4285f410"},{l:"💵",v:cashSpent(mo),c:"#22c55e",bg:"#22c55e10"}].map((it,idx)=>(
+                        <div key={idx} style={{flex:1,background:it.bg,borderRadius:8,padding:"6px 8px"}}><div style={{fontSize:11,color:it.c,fontWeight:700}}>{it.l}</div><div style={{fontSize:13,fontWeight:800,color:it.c}}>{fmt(it.v)}</div></div>
+                      ))}
+                    </div>
+                  </div>);
+                })}
+              </>);
+            })()}
+            <div style={{height:90}}/>
+          </div>
+        )}
+
+        {/* ══ INSIGHTS ═══════════════════════════════════════ */}
+        {view==="insights"&&(
+          <div>
+            <div style={{marginTop:16}}>
+              <div style={{...card,border:"1px solid #7c3aed33",marginBottom:14}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div><div style={{fontSize:14,fontWeight:800,color:"#a855f7"}}>🤖 AI Analysis</div><div style={{fontSize:12,color:"#475569",marginTop:2}}>{MONTHS[activeMonth]}</div></div>
+                  <button className="btn" style={{background:"linear-gradient(135deg,#7c3aed,#a855f7)",color:"#fff",fontSize:12,padding:"7px 14px"}} onClick={getAi} disabled={aiLoading}>{aiLoading?"Thinking…":"Analyze"}</button>
+                </div>
+                {aiText?<div className="ai-box">{aiText}</div>:<div style={{fontSize:12,color:"#475569",marginTop:8}}>Tap Analyze for tips based on your {MONTHS[activeMonth]} spending.</div>}
+              </div>
+              <div style={{...card,marginBottom:14}}>
+                <div style={{...sHead}}>Year · Total Spent</div>
+                {MONTHS_SHORT.map((mn,i)=>{
+                  const mo=months[i],s=totalSpent(mo),b=parseFloat(mo.budget||0),p=b>0?Math.min(100,(s/b)*100):0;
+                  return(<div key={i} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+                    <div style={{width:28,fontSize:12,color:i===CUR_MONTH?"#a855f7":"#475569",fontWeight:i===CUR_MONTH?800:400,flexShrink:0}}>{mn}</div>
+                    <div style={{flex:1}}><div className="pbar" style={{height:6}}>{b>0&&<div className="pfill" style={{width:`${p}%`,background:p>90?"#ef4444":p>70?"#f59e0b":"#7c3aed"}}/>}</div></div>
+                    <div style={{fontSize:12,fontWeight:700,color:s>0?"#f87171":"#2d2d4e",flexShrink:0,width:68,textAlign:"right"}}>{s>0?fmt(s):"—"}</div>
+                  </div>);
+                })}
+              </div>
+              <div style={{...card,marginBottom:90}}>
+                <div style={{...sHead}}>Year · Major Only</div>
+                {MONTHS_SHORT.map((mn,i)=>{
+                  const ms=majorSpent(months[i]),max=Math.max(...months.map(mo=>majorSpent(mo)),1);
+                  return(<div key={i} style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+                    <div style={{width:28,fontSize:12,color:i===CUR_MONTH?"#a855f7":"#475569",fontWeight:i===CUR_MONTH?800:400,flexShrink:0}}>{mn}</div>
+                    <div style={{flex:1}}><div className="pbar" style={{height:6}}>{ms>0&&<div className="pfill" style={{width:`${(ms/max)*100}%`,background:"linear-gradient(90deg,#ef444488,#ef4444)"}}/>}</div></div>
+                    <div style={{fontSize:12,fontWeight:700,color:ms>0?"#ef4444":"#2d2d4e",flexShrink:0,width:68,textAlign:"right"}}>{ms>0?fmt(ms):"—"}</div>
+                  </div>);
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── FAB ── */}
+      <button className="fab" onClick={()=>setShowEntry(true)}>+</button>
+
+      {/* ══ MODALS ══════════════════════════════════════════ */}
+
+      {/* Add Entry */}
+      {showEntry&&(
+        <div className="modal-bg" onClick={()=>setShowEntry(false)}>
+          <div className="modal" onClick={e=>e.stopPropagation()}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
+              <div style={{fontWeight:800,fontSize:18}}>Add Expense</div>
+              <button className="btn" style={{background:"transparent",border:"1px solid #1e1e35",color:"#64748b",padding:"5px 12px",fontSize:13}} onClick={()=>setShowEntry(false)}>✕</button>
+            </div>
+            <div style={{marginBottom:16}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:8}}>Type</div>
+              <div style={{display:"flex",gap:8}}>
+                {[["recurring","🔁 Daily"],["major","🎯 Major"]].map(([v,l])=>(
+                  <button key={v} onClick={()=>setForm(f=>({...f,type:v,category:v==="recurring"?"lunch":"rent"}))} style={{flex:1,padding:"11px",border:`2px solid ${form.type===v?"#7c3aed":"#1e1e35"}`,borderRadius:10,background:form.type===v?"#7c3aed15":"#0d0d18",color:form.type===v?"#a855f7":"#64748b",fontFamily:"inherit",fontWeight:700,fontSize:14,cursor:"pointer"}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{marginBottom:16}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:6}}>Category</div>
+              <div className="cat-grid">
+                {(form.type==="recurring"?RECURRING:MAJOR).map(cat=>(
+                  <div key={cat.id} className="cat-item" onClick={()=>setForm(f=>({...f,category:cat.id}))} style={{border:`2px solid ${form.category===cat.id?cat.color:"transparent"}`,background:form.category===cat.id?cat.color+"15":"#0d0d18"}}>
+                    <div style={{fontSize:22}}>{cat.icon}</div>
+                    <div style={{fontSize:11,fontWeight:700,marginTop:4,color:form.category===cat.id?cat.color:"#64748b"}}>{cat.label}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:6}}>Amount (₹)</div>
+              <input style={{...ifield,fontSize:22,fontWeight:800}} type="number" inputMode="decimal" placeholder="0.00" value={form.amount} onChange={e=>setForm(f=>({...f,amount:e.target.value}))}/>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:8}}>Paid Via</div>
+              <div style={{display:"flex",gap:8}}>
+                {[["gpay","📱 GPay","#4285f4"],["cash","💵 Cash","#22c55e"]].map(([v,l,c])=>(
+                  <button key={v} onClick={()=>setForm(f=>({...f,payment:v}))} style={{flex:1,padding:"12px",border:`2px solid ${form.payment===v?c:"#1e1e35"}`,borderRadius:10,background:form.payment===v?c+"15":"#0d0d18",color:form.payment===v?c:"#64748b",fontFamily:"inherit",fontWeight:800,fontSize:14,cursor:"pointer"}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div style={{marginBottom:14}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:6}}>Date</div>
+              <input style={{...ifield}} type="date" value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))}/>
+            </div>
+            <div style={{marginBottom:22}}>
+              <div style={{fontSize:11,fontWeight:800,color:"#475569",textTransform:"uppercase",marginBottom:6}}>Note <span style={{fontWeight:400,textTransform:"none",color:"#2d2d4e"}}>(optional)</span></div>
+              <input style={{...ifield}} placeholder="e.g. office canteen, petrol…" value={form.note} onChange={e=>setForm(f=>({...f,note:e.target.value}))}/>
+            </div>
+            <button className="btn" style={{width:"100%",background:"linear-gradient(135deg,#7c3aed,#a855f7)",color:"#fff",fontSize:16,padding:15}} onClick={saveEntry}>Add Entry</button>
+          </div>
+        </div>
+      )}
+
+      {/* Set Budget */}
+      {showBudget&&(
+        <div className="modal-bg" onClick={()=>setShowBudget(false)}>
+          <div className="modal" onClick={e=>e.stopPropagation()}>
+            <div style={{fontWeight:800,fontSize:18,marginBottom:4}}>Set Monthly Budget</div>
+            <div style={{fontSize:13,color:"#475569",marginBottom:18}}>{MONTHS[activeMonth]}</div>
+            <input style={{...ifield,fontSize:24,fontWeight:800,marginBottom:20}} type="number" inputMode="decimal" placeholder="e.g. 20000" value={budgetInput} onChange={e=>setBudgetInput(e.target.value)}/>
+            <div style={{display:"flex",gap:8}}>
+              <button className="btn" style={{flex:1,background:"linear-gradient(135deg,#059669,#10b981)",color:"#fff",fontSize:15}} onClick={saveBudget}>Save</button>
+              <button className="btn" style={{background:"transparent",border:"1px solid #1e1e35",color:"#64748b"}} onClick={()=>setShowBudget(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Install Guide */}
+      {showInstall&&<InstallModal onClose={()=>setShowInstall(false)}/>}
+
+      {/* Toast */}
+      {notif&&<div className="notif" style={{background:notif.err?"#ef4444":"#059669",color:"#fff"}}>{notif.msg}</div>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+
+<script>
+  /* ── Service Worker registration ───────────────────── */
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" })
+        .then(reg => { console.log("SW registered, scope:", reg.scope); })
+        .catch(err => { console.warn("SW failed:", err); });
+    });
+  }
+
+  /* ── Prevent double-tap zoom on iOS ────────────────── */
+  let lastTap = 0;
+  document.addEventListener("touchend", e => {
+    const now = Date.now();
+    if (now - lastTap < 300) e.preventDefault();
+    lastTap = now;
+  }, { passive: false });
+</script>
+</body>
+</html>
